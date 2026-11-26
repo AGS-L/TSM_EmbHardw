@@ -810,11 +810,15 @@ module dCache   ( input wire         clock,
       s_dcacheDisableActiveReg   <= s_dcacheDisableActiveNext;
       if (s_cacheStateReg == FLUSH_INVALIDATE)
         begin
-          case (s_flushWaySelect)
-            2'b00   : s_flushWaySelectReg <= 4'h1;
-            2'b01   : s_flushWaySelectReg <= 4'h2;
-            2'b10   : s_flushWaySelectReg <= 4'h4;
-            default : s_flushWaySelectReg <= 4'h8;
+          case (numberOfWays)
+            FOUR_WAY_SET_ASSOCIATIVE : case (s_flushWaySelect)
+                                         2'b00   : s_flushWaySelectReg <= 4'h1;
+                                         2'b01   : s_flushWaySelectReg <= 4'h2;
+                                         2'b10   : s_flushWaySelectReg <= 4'h4;
+                                         default : s_flushWaySelectReg <= 4'h8;
+                                       endcase
+            TWO_WAY_SET_ASSOCIATIVE  : s_flushWaySelectReg <= (s_flushWaySelect[1] == 1'b0) ? 4'h1 : 4'h2;
+            default                  : s_flushWaySelectReg <= 4'h1;
           endcase
           s_flushWbAddressReg[4:0] <= 0;
           case (cacheSize)
@@ -931,7 +935,7 @@ module dCache   ( input wire         clock,
                                     (s_stage2MemoryAddressReg[31] == 1'b1 || (coherenceEnabled == 1'b0 && writeBackPolicy == 1'b1))) ? STATE_DIRTY :
                                    (s_cacheStateReg == UPDATE_TAGS && s_stage2MemoryAddressReg[31] == 1'b0 &&
                                     writeBackPolicy == 1'b1 && s_privateCacheLineReg == 1'b1 && mesiEnabled == 1'b1) ? STATE_EXCLUSIVE :
-                                   (((s_cacheWriteAction == 1'b1 || (s_cacheStateReg == UPDATE_TAGS && s_stage2CWriteReg == 1'b1)) && writeBackPolicy == 1'b0) ||
+                                   (((s_cacheWriteAction == 1'b1 || (s_cacheStateReg == UPDATE_TAGS && s_stage2MemoryAddressReg[31] == 1'b0)) && writeBackPolicy == 1'b0) ||
                                     s_snarfUpdateTagReg == 1'b1 || s_cacheStateReg == MARK_SHARED ||
                                     (s_snoopyStage3UpdateStateReg == 1'b1 && s_snoopyStage3InvalidateReg == 1'b0) ||
                                     (s_cacheStateReg == UPDATE_TAGS && s_stage2MemoryAddressReg[31] == 1'b0 && coherenceEnabled == 1'b1)) ? STATE_SHARED :
@@ -954,7 +958,7 @@ module dCache   ( input wire         clock,
                                    ( (s_internalStall == 1'b0 && s_rwTagIndex == s_lookupTagIndex) ||
                                      (s_internalStall == 1'b1 && s_rwTagIndex == s_forwardTagIndex)
                                    )) ? s_newCacheLineState :
-                                  (s_internalStall == 1'b0) ? s_state2 : s_stage1State3Reg;
+                                  (s_internalStall == 1'b0) ? s_state2 : s_stage1State2Reg;
   wire [3:0] s_stage1State3Next = (reset == 1'b1) ? STATE_INVALID :
                                   (s_updateWaysState[2] == 1'b1 &&
                                    s_flushActiveReg == 1'b0 &&
@@ -1480,7 +1484,7 @@ module dCache   ( input wire         clock,
    */
   reg [4:0] s_newPlru;
   reg [3:0] s_replacementWay;
-  reg [1:0] s_newLru1, s_newLru2, s_newLru3, s_newLru4, s_newFifo, s_lruSelect;
+  reg [1:0] s_newLru1, s_newLru2, s_newLru3, s_newLru4, s_newFifo;
   reg [4:0] s_stage1PlruReg, s_stage2PlruReg;
   reg [1:0] s_stage1Lru1Reg, s_stage1Lru2Reg, s_stage1Lru3Reg, s_stage1Lru4Reg, s_stage1FifoReg;
   reg [1:0] s_stage2Lru1Reg, s_stage2Lru2Reg, s_stage2Lru3Reg, s_stage2Lru4Reg, s_stage2FifoReg;
@@ -1515,133 +1519,132 @@ module dCache   ( input wire         clock,
                                   (s_internalStall == 1'b1 && s_rwTagIndex == s_forwardTagIndex)) &&
                                  s_weNewPolicy == 1'b1) ? s_newFifo : 
                                 (s_internalStall == 1'b0) ? s_combinedPolicy[1:0] : s_stage1FifoReg;
-  wire [4:0] s_stage2PlruNext = (((s_internalStall == 1'b0 && s_rwTagIndex == s_lookupTagIndex) ||
-                                  (s_internalStall == 1'b1 && s_rwTagIndex == s_forwardTagIndex)) &&
+  wire [4:0] s_stage2PlruNext = (((s_internalStall == 1'b0 && s_rwTagIndex == s_forwardTagIndex) ||
+                                  (s_internalStall == 1'b1 && s_rwTagIndex == s_activeTagIndex)) &&
                                  s_weNewPolicy == 1'b1) ? s_newPlru : 
                                 (s_internalStall == 1'b0) ? s_stage1PlruReg : s_stage2PlruReg;
-  wire [1:0] s_stage2Lru1Next = (((s_internalStall == 1'b0 && s_rwTagIndex == s_lookupTagIndex) ||
-                                  (s_internalStall == 1'b1 && s_rwTagIndex == s_forwardTagIndex)) &&
+  wire [1:0] s_stage2Lru1Next = (((s_internalStall == 1'b0 && s_rwTagIndex == s_forwardTagIndex) ||
+                                  (s_internalStall == 1'b1 && s_rwTagIndex == s_activeTagIndex)) &&
                                  s_weNewPolicy == 1'b1) ? s_newLru1 : 
                                 (s_internalStall == 1'b0) ? s_stage1Lru1Reg : s_stage2Lru1Reg;
-  wire [1:0] s_stage2Lru2Next = (((s_internalStall == 1'b0 && s_rwTagIndex == s_lookupTagIndex) ||
-                                  (s_internalStall == 1'b1 && s_rwTagIndex == s_forwardTagIndex)) &&
+  wire [1:0] s_stage2Lru2Next = (((s_internalStall == 1'b0 && s_rwTagIndex == s_forwardTagIndex) ||
+                                  (s_internalStall == 1'b1 && s_rwTagIndex == s_activeTagIndex)) &&
                                  s_weNewPolicy == 1'b1) ? s_newLru2 : 
                                 (s_internalStall == 1'b0) ? s_stage1Lru2Reg : s_stage2Lru2Reg;
-  wire [1:0] s_stage2Lru3Next = (((s_internalStall == 1'b0 && s_rwTagIndex == s_lookupTagIndex) ||
-                                  (s_internalStall == 1'b1 && s_rwTagIndex == s_forwardTagIndex)) &&
+  wire [1:0] s_stage2Lru3Next = (((s_internalStall == 1'b0 && s_rwTagIndex == s_forwardTagIndex) ||
+                                  (s_internalStall == 1'b1 && s_rwTagIndex == s_activeTagIndex)) &&
                                  s_weNewPolicy == 1'b1) ? s_newLru3 : 
                                 (s_internalStall == 1'b0) ? s_stage1Lru3Reg : s_stage2Lru3Reg;
-  wire [1:0] s_stage2Lru4Next = (((s_internalStall == 1'b0 && s_rwTagIndex == s_lookupTagIndex) ||
-                                  (s_internalStall == 1'b1 && s_rwTagIndex == s_forwardTagIndex)) &&
+  wire [1:0] s_stage2Lru4Next = (((s_internalStall == 1'b0 && s_rwTagIndex == s_forwardTagIndex) ||
+                                  (s_internalStall == 1'b1 && s_rwTagIndex == s_activeTagIndex)) &&
                                  s_weNewPolicy == 1'b1) ? s_newLru4 : 
                                 (s_internalStall == 1'b0) ? s_stage1Lru4Reg : s_stage2Lru4Reg;
-  wire [1:0] s_stage2FifoNext = (((s_internalStall == 1'b0 && s_rwTagIndex == s_lookupTagIndex) ||
-                                  (s_internalStall == 1'b1 && s_rwTagIndex == s_forwardTagIndex)) &&
+  wire [1:0] s_stage2FifoNext = (((s_internalStall == 1'b0 && s_rwTagIndex == s_forwardTagIndex) ||
+                                  (s_internalStall == 1'b1 && s_rwTagIndex == s_activeTagIndex)) &&
                                  s_weNewPolicy == 1'b1) ? s_newFifo : 
                                 (s_internalStall == 1'b0) ? s_stage1FifoReg : s_stage2FifoReg;
+
+  wire s_forwardStage1Policy = (s_weNewPolicy == 1'b1 && s_rwTagIndex == s_forwardTagIndex) ? 1'b1 : 1'b0;
+  wire [4:0] s_effStage1Plru = (s_forwardStage1Policy == 1'b1) ? s_newPlru : s_stage1PlruReg;
+  wire [1:0] s_effStage1Lru1 = (s_forwardStage1Policy == 1'b1) ? s_newLru1 : s_stage1Lru1Reg;
+  wire [1:0] s_effStage1Lru2 = (s_forwardStage1Policy == 1'b1) ? s_newLru2 : s_stage1Lru2Reg;
+  wire [1:0] s_effStage1Lru3 = (s_forwardStage1Policy == 1'b1) ? s_newLru3 : s_stage1Lru3Reg;
+  wire [1:0] s_effStage1Lru4 = (s_forwardStage1Policy == 1'b1) ? s_newLru4 : s_stage1Lru4Reg;
+  wire [1:0] s_effStage1Fifo = (s_forwardStage1Policy == 1'b1) ? s_newFifo : s_stage1FifoReg;
+
+  wire [3:0] s_policyWay = (s_cacheStateReg == UPDATE_TAGS) ? s_stage2ReplacementWayReg :
+                           {s_stage2Hit4Reg, s_stage2Hit3Reg, s_stage2Hit2Reg, s_stage2Hit1Reg};
+  wire [1:0] s_lruSelect = {s_policyWay[3] | s_policyWay[2], s_policyWay[3] | s_policyWay[1]};
 
   assign s_policySelect[1] = s_replacementWay[3] | s_replacementWay[2];
   assign s_policySelect[0] = s_replacementWay[3] | s_replacementWay[1];
 
   always @*
-    case (replacementPolicy)
-      FIFO_REPLACEMENT : case (s_stage1FifoReg)
-                           2'b00   : s_replacementWay <= 4'h1;
-                           2'b01   : s_replacementWay <= 4'h2;
-                           2'b10   : s_replacementWay <= 4'h4;
-                           default : s_replacementWay <= 4'h8;
-                         endcase
-      PLRU_REPLACEMENT : if (s_stage1PlruReg[4] == 1'b1)
-                           begin
-                             s_replacementWay[3:2] <= 2'b00;
-                             s_replacementWay[1:0] <= (s_stage1PlruReg[1:0] == 2'b00 || s_stage1PlruReg[1:0] == 2'b11) ? 2'b01 : ~s_stage1PlruReg[1:0];
-                           end
-                         else
-                           begin
-                             s_replacementWay[1:0] <= 2'b00;
-                             s_replacementWay[3:2] <= (s_stage1PlruReg[3:2] == 2'b00 || s_stage1PlruReg[3:2] == 2'b11) ? 2'b01 : ~s_stage1PlruReg[3:2];
-                           end
-      default          : s_replacementWay <= ((s_stage1Lru1Reg <= s_stage1Lru2Reg) & (s_stage1Lru1Reg <= s_stage1Lru3Reg) & (s_stage1Lru1Reg <= s_stage1Lru4Reg)) ? 4'h1 :
-                                             ((s_stage1Lru2Reg <= s_stage1Lru1Reg) & (s_stage1Lru2Reg <= s_stage1Lru3Reg) & (s_stage1Lru2Reg <= s_stage1Lru4Reg)) ? 4'h2 :
-                                             ((s_stage1Lru3Reg <= s_stage1Lru1Reg) & (s_stage1Lru3Reg <= s_stage1Lru2Reg) & (s_stage1Lru3Reg <= s_stage1Lru4Reg)) ? 4'h4 : 4'h8;
+    case (numberOfWays)
+      FOUR_WAY_SET_ASSOCIATIVE :
+        case (replacementPolicy)
+          FIFO_REPLACEMENT : case (s_effStage1Fifo)
+                               2'b00   : s_replacementWay <= 4'h1;
+                               2'b01   : s_replacementWay <= 4'h2;
+                               2'b10   : s_replacementWay <= 4'h4;
+                               default : s_replacementWay <= 4'h8;
+                             endcase
+          PLRU_REPLACEMENT : if (s_effStage1Plru[4] == 1'b1)
+                               begin
+                                 s_replacementWay[3:2] <= 2'b00;
+                                 s_replacementWay[1:0] <= (s_effStage1Plru[1:0] == 2'b00 || s_effStage1Plru[1:0] == 2'b11) ? 2'b01 : ~s_effStage1Plru[1:0];
+                               end
+                             else
+                               begin
+                                 s_replacementWay[1:0] <= 2'b00;
+                                 s_replacementWay[3:2] <= (s_effStage1Plru[3:2] == 2'b00 || s_effStage1Plru[3:2] == 2'b11) ? 2'b01 : ~s_effStage1Plru[3:2];
+                               end
+          default          : s_replacementWay <= ((s_effStage1Lru1 <= s_effStage1Lru2) & (s_effStage1Lru1 <= s_effStage1Lru3) & (s_effStage1Lru1 <= s_effStage1Lru4)) ? 4'h1 :
+                                                 ((s_effStage1Lru2 <= s_effStage1Lru1) & (s_effStage1Lru2 <= s_effStage1Lru3) & (s_effStage1Lru2 <= s_effStage1Lru4)) ? 4'h2 :
+                                                 ((s_effStage1Lru3 <= s_effStage1Lru1) & (s_effStage1Lru3 <= s_effStage1Lru2) & (s_effStage1Lru3 <= s_effStage1Lru4)) ? 4'h4 : 4'h8;
+        endcase
+      TWO_WAY_SET_ASSOCIATIVE :
+        case (replacementPolicy)
+          FIFO_REPLACEMENT : s_replacementWay <= (s_effStage1Fifo[0] == 1'b0) ? 4'h1 : 4'h2;
+          PLRU_REPLACEMENT : s_replacementWay <= {2'b00, (s_effStage1Plru[1:0] == 2'b00 || s_effStage1Plru[1:0] == 2'b11) ? 2'b01 : ~s_effStage1Plru[1:0]};
+          default          : s_replacementWay <= (s_effStage1Lru1 <= s_effStage1Lru2) ? 4'h1 : 4'h2;
+        endcase
+      default : s_replacementWay <= 4'h1;
     endcase
   
   always @*
-    if (s_cacheStateReg == UPDATE_TAGS)
-      begin
-        s_lruSelect <= 2'b00;
-        s_newLru1   <= s_stage2Lru1Reg;
-        s_newLru2   <= s_stage2Lru2Reg;
-        s_newLru3   <= s_stage2Lru3Reg;
-        s_newLru4   <= s_stage2Lru4Reg;
-        s_newPlru   <= s_stage2PlruReg;
-        case (numberOfWays)
-          FOUR_WAY_SET_ASSOCIATIVE : begin
-                                       s_newFifo      <= s_stage2FifoReg + 2'd1;
-                                     end
-          TWO_WAY_SET_ASSOCIATIVE  : begin
-                                       s_newFifo[1] <= 1'b0;
-                                       s_newFifo[0] <= ~s_stage2FifoReg[0];
-                                     end
-          default                  : begin
-                                       s_newFifo <= 2'b00;
-                                     end
-        endcase
-      end
-    else 
-      begin
-        s_newFifo   <= s_stage2FifoReg;
-        s_lruSelect[1] <= s_stage2Hit4Reg | s_stage2Hit3Reg;
-        s_lruSelect[0] <= s_stage2Hit4Reg | s_stage2Hit2Reg;
-        case (numberOfWays)
-          FOUR_WAY_SET_ASSOCIATIVE : begin
-                                       s_newPlru[4]   <= s_stage2Hit4Reg | s_stage2Hit3Reg;
-                                       s_newPlru[3:0] <= (s_stage2Hit4Reg == 1'b1 || s_stage2Hit3Reg == 1'b1) ? {s_stage2Hit4Reg, s_stage2Hit3Reg, s_stage2PlruReg[1:0]}
-                                                                                                              : {s_stage2PlruReg[3:2], s_stage2Hit2Reg, s_stage2Hit1Reg};
-                                       case (s_lruSelect)
-                                         2'b00    : begin
-                                                      s_newLru1 <= 2'b11;
-                                                      s_newLru2 <= (s_stage2Lru2Reg > s_stage2Lru1Reg) ? s_stage2Lru2Reg - 2'd1 : s_stage2Lru2Reg;
-                                                      s_newLru3 <= (s_stage2Lru3Reg > s_stage2Lru1Reg) ? s_stage2Lru3Reg - 2'd1 : s_stage2Lru3Reg;
-                                                      s_newLru4 <= (s_stage2Lru4Reg > s_stage2Lru1Reg) ? s_stage2Lru4Reg - 2'd1 : s_stage2Lru4Reg;
-                                                    end
-                                         2'b01    : begin
-                                                      s_newLru1 <= (s_stage2Lru1Reg > s_stage2Lru2Reg) ? s_stage2Lru1Reg - 2'd1 : s_stage2Lru1Reg;
-                                                      s_newLru2 <= 2'b11;
-                                                      s_newLru3 <= (s_stage2Lru3Reg > s_stage2Lru2Reg) ? s_stage2Lru3Reg - 2'd1 : s_stage2Lru3Reg;
-                                                      s_newLru4 <= (s_stage2Lru4Reg > s_stage2Lru2Reg) ? s_stage2Lru4Reg - 2'd1 : s_stage2Lru4Reg;
-                                                    end
-                                         2'b10    : begin
-                                                      s_newLru1 <= (s_stage2Lru1Reg > s_stage2Lru3Reg) ? s_stage2Lru1Reg - 2'd1 : s_stage2Lru1Reg;
-                                                      s_newLru2 <= (s_stage2Lru2Reg > s_stage2Lru3Reg) ? s_stage2Lru2Reg - 2'd1 : s_stage2Lru2Reg;
-                                                      s_newLru3 <= 2'b11;
-                                                      s_newLru4 <= (s_stage2Lru4Reg > s_stage2Lru3Reg) ? s_stage2Lru4Reg - 2'd1 : s_stage2Lru4Reg;
-                                                    end
-                                         default : begin
-                                                      s_newLru1 <= (s_stage2Lru1Reg > s_stage2Lru4Reg) ? s_stage2Lru1Reg - 2'd1 : s_stage2Lru1Reg;
-                                                      s_newLru2 <= (s_stage2Lru2Reg > s_stage2Lru4Reg) ? s_stage2Lru2Reg - 2'd1 : s_stage2Lru2Reg;
-                                                      s_newLru3 <= (s_stage2Lru3Reg > s_stage2Lru4Reg) ? s_stage2Lru3Reg - 2'd1 : s_stage2Lru3Reg;
-                                                      s_newLru4 <= 2'b11;
-                                                    end
-                                       endcase
-                                     end
-          TWO_WAY_SET_ASSOCIATIVE  : begin
-                                       s_newPlru[4:2] <= 3'b100;
-                                       s_newPlru[1:0] <= {s_stage2Hit2Reg, s_stage2Hit1Reg};
-                                       s_newLru1      <= (s_stage2Hit1Reg == 1'b1) ? 2'b11 : 2'b00;
-                                       s_newLru2      <= (s_stage2Hit1Reg == 1'b1) ? 2'b00 : 2'b11;
-                                       s_newLru3      <= 2'b11;
-                                       s_newLru4      <= 2'b11;
-                                     end
-          default                  : begin
-                                       s_newPlru <= 5'b10010;
-                                       s_newLru1 <= 2'b00;
-                                       s_newLru2 <= 2'b11;
-                                       s_newLru3 <= 2'b11;
-                                       s_newLru4 <= 2'b11;
-                                     end
-        endcase
-      end
+    case (numberOfWays)
+      FOUR_WAY_SET_ASSOCIATIVE : begin
+                                   s_newFifo      <= (s_cacheStateReg == UPDATE_TAGS) ? s_stage2FifoReg + 2'd1 : s_stage2FifoReg;
+                                   s_newPlru[4]   <= s_policyWay[3] | s_policyWay[2];
+                                   s_newPlru[3:0] <= (s_policyWay[3] == 1'b1 || s_policyWay[2] == 1'b1) ? {s_policyWay[3:2], s_stage2PlruReg[1:0]}
+                                                                                                        : {s_stage2PlruReg[3:2], s_policyWay[1:0]};
+                                   case (s_lruSelect)
+                                     2'b00    : begin
+                                                  s_newLru1 <= 2'b11;
+                                                  s_newLru2 <= (s_stage2Lru2Reg > s_stage2Lru1Reg) ? s_stage2Lru2Reg - 2'd1 : s_stage2Lru2Reg;
+                                                  s_newLru3 <= (s_stage2Lru3Reg > s_stage2Lru1Reg) ? s_stage2Lru3Reg - 2'd1 : s_stage2Lru3Reg;
+                                                  s_newLru4 <= (s_stage2Lru4Reg > s_stage2Lru1Reg) ? s_stage2Lru4Reg - 2'd1 : s_stage2Lru4Reg;
+                                                end
+                                     2'b01    : begin
+                                                  s_newLru1 <= (s_stage2Lru1Reg > s_stage2Lru2Reg) ? s_stage2Lru1Reg - 2'd1 : s_stage2Lru1Reg;
+                                                  s_newLru2 <= 2'b11;
+                                                  s_newLru3 <= (s_stage2Lru3Reg > s_stage2Lru2Reg) ? s_stage2Lru3Reg - 2'd1 : s_stage2Lru3Reg;
+                                                  s_newLru4 <= (s_stage2Lru4Reg > s_stage2Lru2Reg) ? s_stage2Lru4Reg - 2'd1 : s_stage2Lru4Reg;
+                                                end
+                                     2'b10    : begin
+                                                  s_newLru1 <= (s_stage2Lru1Reg > s_stage2Lru3Reg) ? s_stage2Lru1Reg - 2'd1 : s_stage2Lru1Reg;
+                                                  s_newLru2 <= (s_stage2Lru2Reg > s_stage2Lru3Reg) ? s_stage2Lru2Reg - 2'd1 : s_stage2Lru2Reg;
+                                                  s_newLru3 <= 2'b11;
+                                                  s_newLru4 <= (s_stage2Lru4Reg > s_stage2Lru3Reg) ? s_stage2Lru4Reg - 2'd1 : s_stage2Lru4Reg;
+                                                end
+                                     default  : begin
+                                                  s_newLru1 <= (s_stage2Lru1Reg > s_stage2Lru4Reg) ? s_stage2Lru1Reg - 2'd1 : s_stage2Lru1Reg;
+                                                  s_newLru2 <= (s_stage2Lru2Reg > s_stage2Lru4Reg) ? s_stage2Lru2Reg - 2'd1 : s_stage2Lru2Reg;
+                                                  s_newLru3 <= (s_stage2Lru3Reg > s_stage2Lru4Reg) ? s_stage2Lru3Reg - 2'd1 : s_stage2Lru3Reg;
+                                                  s_newLru4 <= 2'b11;
+                                                end
+                                   endcase
+                                 end
+      TWO_WAY_SET_ASSOCIATIVE  : begin
+                                   s_newFifo[1]   <= 1'b0;
+                                   s_newFifo[0]   <= (s_cacheStateReg == UPDATE_TAGS) ? ~s_stage2FifoReg[0] : s_stage2FifoReg[0];
+                                   s_newPlru[4:2] <= 3'b100;
+                                   s_newPlru[1:0] <= s_policyWay[1:0];
+                                   s_newLru1      <= (s_policyWay[0] == 1'b1) ? 2'b11 : 2'b00;
+                                   s_newLru2      <= (s_policyWay[0] == 1'b1) ? 2'b00 : 2'b11;
+                                   s_newLru3      <= 2'b11;
+                                   s_newLru4      <= 2'b11;
+                                 end
+      default                  : begin
+                                   s_newFifo <= 2'b00;
+                                   s_newPlru <= 5'b10010;
+                                   s_newLru1 <= 2'b00;
+                                   s_newLru2 <= 2'b11;
+                                   s_newLru3 <= 2'b11;
+                                   s_newLru4 <= 2'b11;
+                                 end
+    endcase
 
   always @(posedge clock)
     begin
@@ -1838,11 +1841,12 @@ module dCache   ( input wire         clock,
                               s_cacheStateReg == MARK_SHARED ||
                               (s_cacheStateReg == DO_WRITE && s_busTransactionTypeReg == SNOOPY_WRITE_BACK)) &&
                              (s_stage2CWriteReg == 1'b1 || s_stage2CReadReg == 1'b1)) ? 1'b1 : 1'b0;
+  wire s_writeThroughPolicyActive = (writeBackPolicy == 1'b0 && s_stage2MemoryAddressReg[31] == 1'b0) ? 1'b1 : 1'b0;
   wire s_writeThroughRequired = (s_stage2CWriteReg == 1'b1 &&
-                                 ( (s_stage2Hit1Reg == 1'b1 && s_stage2State1Reg[1] == 1'b1) ||
-                                   (s_stage2Hit2Reg == 1'b1 && s_stage2State2Reg[1] == 1'b1) ||
-                                   (s_stage2Hit3Reg == 1'b1 && s_stage2State3Reg[1] == 1'b1) ||
-                                   (s_stage2Hit4Reg == 1'b1 && s_stage2State4Reg[1] == 1'b1))) ? 1'b1 : 1'b0;
+                                 ( (s_stage2Hit1Reg == 1'b1 && (s_stage2State1Reg[1] == 1'b1 || s_writeThroughPolicyActive == 1'b1)) ||
+                                   (s_stage2Hit2Reg == 1'b1 && (s_stage2State2Reg[1] == 1'b1 || s_writeThroughPolicyActive == 1'b1)) ||
+                                   (s_stage2Hit3Reg == 1'b1 && (s_stage2State3Reg[1] == 1'b1 || s_writeThroughPolicyActive == 1'b1)) ||
+                                   (s_stage2Hit4Reg == 1'b1 && (s_stage2State4Reg[1] == 1'b1 || s_writeThroughPolicyActive == 1'b1)))) ? 1'b1 : 1'b0;
   wire s_waitWriteBackNext = (reset == 1'b1 ||
                               s_waitWriteBackTimeOutReg[10] == 1'b1 ||
                               s_snarfUpdateTagReg == 1'b1 ||
@@ -1850,35 +1854,31 @@ module dCache   ( input wire         clock,
                                s_snoopyWbDetectReg == 1'b1)) ? 1'b0 :
                              (s_cacheStateReg == BACKOFF) ? 1'b1 : s_waitWriteBackReg;
   wire [10:0] s_waitWriteBackTimeOutNext = (s_waitWriteBackReg == 1'b0) ? {11{1'b0}} : s_waitWriteBackTimeOutReg + 11'd1;
+  wire s_stage1Load = s_stage1CReadReg | s_stage1UReadReg | s_stage1CasReg | s_stage1SwapReg | s_stage1SpmReadReg;
+  wire s_stage2Load = s_stage2CReadReg | s_stage2UReadReg | s_stage2CasReg | s_stage2SwapReg | s_stage2SpmReadReg;
   wire s_writeDependencyStall = (wbWriteEnable == 1'b1 &&
                                  (s_registerWe == 1'b1 ||
-                                  (s_stage1TargetRegisterReg[4:0] == wbRegisterAddress &&
-                                   s_stage1TargetRegisterReg[8:5] == cid &&
-                                   (s_stage1CReadReg == 1'b1 ||
-                                    s_stage1UReadReg == 1'b1 ||
-                                    s_stage1CasReg == 1'b1 ||
-                                    s_stage1SwapReg == 1'b1)))) ? 1'b1 : 1'b0;
+                                  (s_stage1Load == 1'b1 &&
+                                   s_stage1TargetRegisterReg[4:0] != 5'd0 &&
+                                   s_stage1TargetRegisterReg[4:0] == wbRegisterAddress &&
+                                   s_stage1TargetRegisterReg[8:5] == cid) ||
+                                  (s_stage2Load == 1'b1 &&
+                                   s_stage2TargetRegisterReg[4:0] != 5'd0 &&
+                                   s_stage2TargetRegisterReg[4:0] == wbRegisterAddress &&
+                                   s_stage2TargetRegisterReg[8:5] == cid))) ? 1'b1 : 1'b0;
   wire s_memorySyncStall = (memorySync == 1'b1 &&
                             (s_stage1CacheActionReg == 1'b1 ||
                              s_stage2CacheActionReg == 1'b1 ||
                              s_flushRequestReg == 1'b1)) ? 1'b1 : 1'b0;
   wire s_dataDependencyStall = ( (cid == s_stage1TargetRegisterReg[8:5] &&
-                                  (s_stage1CReadReg == 1'b1 ||
-                                   s_stage1UReadReg == 1'b1 ||
-                                   s_stage1CasReg == 1'b1 ||
-                                   s_stage1SwapReg == 1'b1 ||
-                                   s_stage1SpmReadReg == 1'b1) &&
+                                  s_stage1Load == 1'b1 &&
                                   s_stage1TargetRegisterReg[4:0] != {5{1'b0}} &&
                                   (rfOperantAAddress == s_stage1TargetRegisterReg[4:0] ||
                                    rfOperantBAddress == s_stage1TargetRegisterReg[4:0] ||
                                    rfStoreAddress == s_stage1TargetRegisterReg[4:0])
                                  ) || 
                                  (cid == s_stage2TargetRegisterReg[8:5] &&
-                                  (s_stage2CReadReg == 1'b1 ||
-                                   s_stage2UReadReg == 1'b1 ||
-                                   s_stage2CasReg == 1'b1 ||
-                                   s_stage2SwapReg == 1'b1 ||
-                                   s_stage2SpmReadReg == 1'b1) &&
+                                  s_stage2Load == 1'b1 &&
                                   s_stage2TargetRegisterReg[4:0] != {5{1'b0}} &&
                                   (rfOperantAAddress == s_stage2TargetRegisterReg[4:0] ||
                                    rfOperantBAddress == s_stage2TargetRegisterReg[4:0] ||
@@ -1887,19 +1887,15 @@ module dCache   ( input wire         clock,
                                  ( (memoryLoad != NO_LOAD ||
                                     memoryStore == COMPARE_AND_SWAP ||
                                     memoryStore == SWAP) &&
+                                   loadTarget[4:0] != 5'd0 &&
                                    (rfOperantAAddress == loadTarget[4:0] ||
                                     rfOperantBAddress == loadTarget[4:0] ||
                                     rfStoreAddress == loadTarget[4:0])
                                  ) || 
                                  (rfWriteDestination == 1'b1 &&
-                                  (((s_stage1CReadReg == 1'b1 ||
-                                     s_stage1UReadReg == 1'b1 ||
-                                     s_stage1CasReg == 1'b1 ||
-                                     s_stage1SwapReg == 1'b1) && s_stage1TargetRegisterReg == rfDestination) ||
-                                   ((s_stage2CReadReg == 1'b1 ||
-                                     s_stage2UReadReg == 1'b1 ||
-                                     s_stage2CasReg == 1'b1 ||
-                                     s_stage2SwapReg == 1'b1) && s_stage2TargetRegisterReg == rfDestination))
+                                  rfDestination[4:0] != 5'd0 &&
+                                  ((s_stage1Load == 1'b1 && s_stage1TargetRegisterReg == rfDestination) ||
+                                   (s_stage2Load == 1'b1 && s_stage2TargetRegisterReg == rfDestination))
                                  )) ? 1'b1 : 1'b0;
   wire s_processorStall = ( ((s_internalStall == 1'b1 || s_flushRequestReg == 1'b1)&&
                              (memoryStore != NO_STORE || memoryLoad != NO_LOAD)) ||
