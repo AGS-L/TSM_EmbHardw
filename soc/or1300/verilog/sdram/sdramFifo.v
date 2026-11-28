@@ -27,7 +27,7 @@ module sdramFifo ( input wire        clock,
                         (s_doReadPush == 1'b1 && s_doReadPop == 1'b0 && s_readPushAddressNext == s_readPopAddressReg) ? 1'b1 : s_readFullReg;
       s_readPushAddressReg <= (clearReadFifo == 1'b1 || reset == 1'b1) ? 8'd0 : (s_doReadPush == 1'b1) ? s_readPushAddressNext : s_readPushAddressReg;
       s_readPopAddressReg  <= (clearReadFifo == 1'b1 || reset == 1'b1) ? 8'd0 : (s_doReadPop == 1'b1) ? s_readPopAddressNext : s_readPopAddressReg;
-      readDataOut          <= s_readData;
+      readDataOut          <= (s_doReadPop == 1'b1) ? s_readData : readDataOut;
     end
 
   sramDp #(.nrOfAddressBits(9),
