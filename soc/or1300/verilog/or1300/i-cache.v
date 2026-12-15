@@ -84,13 +84,23 @@ module icache   ( input wire         clock,
   localparam [3:0] FLUSH_DONE       = 4'd9;
 
   parameter [31:0] NopInstruction = 32'h1500FFFF;
-  reg s_flushActiveReg, s_busDataInValidReg, s_cacheEnabledReg;
+  reg s_flushActiveReg, s_busDataInValidReg, s_cacheEnabledReg, s_refillAbortedReg;
   reg [3:0] s_stage3ReplacementWayReg;
   reg [2:0] s_wordBurstSelectReg;
   reg [31:0] s_selectedCacheData, s_fetchedInstructionReg, s_busDataInReg;
   reg [3:0] s_cacheStateReg;
   wire s_internalStall, s_flushCache, s_busError, s_hit;
   wire s_stall = stall | s_internalStall;
+  wire s_inRefill = (s_cacheStateReg == REQUEST_THE_BUS ||
+                     s_cacheStateReg == INIT_TRANSACTION ||
+                     s_cacheStateReg == WAIT_READ_BURST ||
+                     s_cacheStateReg == NOP ||
+                     s_cacheStateReg == UPDATE_TAGS ||
+                     s_cacheStateReg == RELEASE) ? 1'b1 : 1'b0;
+  wire s_refillAbortedNext = (reset == 1'b1 || s_cacheStateReg == IDLE) ? 1'b0 :
+                             (s_inRefill == 1'b1 && stall == 1'b0 &&
+                              (flushPipe == 1'b1 || s_flushCache == 1'b1)) ? 1'b1 : s_refillAbortedReg;
+  wire s_releaseValid = (s_cacheStateReg == RELEASE && stall == 1'b0 && s_refillAbortedNext == 1'b0) ? 1'b1 : 1'b0;
   
   /*
    *
@@ -140,21 +150,22 @@ module icache   ( input wire         clock,
   wire [31:0] s_stage3InstructionNext = (reset == 1'b1) ? NopInstruction :
                                         (s_cacheEnabledReg == 1'b0 && stall == 1'b0 &&
                                          (s_internalStall == 1'b0 || flushPipe == 1'b1 || s_flushCache == 1'b1 || s_flushActiveReg == 1'b1)) ? NopInstruction :
-                                        (s_cacheEnabledReg == 1'b0 && s_cacheStateReg == RELEASE && s_busError == 1'b0) ? s_newInstruction :
+                                        (s_cacheEnabledReg == 1'b0 && s_releaseValid == 1'b1 && s_busError == 1'b0) ? s_newInstruction :
                                         (s_cacheEnabledReg == 1'b1 && stall == 1'b0 &&
                                          ((s_hit == 1'b0 && s_internalStall == 1'b0) || flushPipe == 1'b1 || s_flushCache == 1'b1 || s_flushActiveReg == 1'b1)) ? NopInstruction :
                                         (s_cacheEnabledReg == 1'b1 && s_stall == 1'b0 && s_internalStall == 1'b0 && s_hit == 1'b1) ? s_selectedCacheData :
-                                        (s_cacheEnabledReg == 1'b1 && s_cacheStateReg == RELEASE && s_busError == 1'b0) ? s_fetchedInstructionReg : s_stage3InstructionReg;
+                                        (s_cacheEnabledReg == 1'b1 && s_releaseValid == 1'b1 && s_busError == 1'b0) ? s_fetchedInstructionReg : s_stage3InstructionReg;
   wire s_stage3InsertedNopNext = (reset == 1'b1) ? 1'b1 :
                                  (s_cacheEnabledReg == 1'b0 && stall == 1'b0 &&
                                   (s_internalStall == 1'b0 || flushPipe == 1'b1 || s_flushCache == 1'b1 || s_flushActiveReg == 1'b1)) ? 1'b1 :
-                                 (s_cacheEnabledReg == 1'b0 && s_cacheStateReg == RELEASE && s_busError == 1'b0) ? 1'b0 :
+                                 (s_cacheEnabledReg == 1'b0 && s_releaseValid == 1'b1 && s_busError == 1'b0) ? 1'b0 :
                                  (s_cacheEnabledReg == 1'b1 && stall == 1'b0 &&
                                   ((s_hit == 1'b0 && s_internalStall == 1'b0) || flushPipe == 1'b1 || s_flushCache == 1'b1 || s_flushActiveReg == 1'b1)) ? 1'b1 :
                                  (s_cacheEnabledReg == 1'b1 && s_stall == 1'b0 && s_internalStall == 1'b0 && s_hit == 1'b1) ? 1'b0 :
-                                 (s_cacheEnabledReg == 1'b1 && s_cacheStateReg == RELEASE && s_busError == 1'b0) ? 1'b0 : s_stage3InsertedNopReg;
-  wire s_stage3AbortNext = (reset == 1'b1 || s_stall == 1'b0) ? 1'b0 : s_stage3AbortReg | s_busError;
-  wire s_stage3ValidNext = (reset == 1'b1) ? 1'b0 : (s_cacheStateReg == RELEASE && s_cacheEnabledReg == 1'b0) ? 1'b1 : (s_stall == 1'b0) ? 1'b0 : s_stage3ValidReg;
+                                 (s_cacheEnabledReg == 1'b1 && s_releaseValid == 1'b1 && s_busError == 1'b0) ? 1'b0 : s_stage3InsertedNopReg;
+  wire s_stage3AbortNext = (reset == 1'b1 || s_stall == 1'b0) ? 1'b0 :
+                           (s_releaseValid == 1'b1) ? (s_stage3AbortReg | s_busError) : s_stage3AbortReg;
+  wire s_stage3ValidNext = (reset == 1'b1) ? 1'b0 : (s_releaseValid == 1'b1 && s_cacheEnabledReg == 1'b0) ? 1'b1 : (s_stall == 1'b0) ? 1'b0 : s_stage3ValidReg;
   
   assign insertedNop      = s_stage3InsertedNopReg;
   assign instruction      = s_stage3InstructionReg;
@@ -201,7 +212,7 @@ module icache   ( input wire         clock,
   wire [3:0] s_cacheConfiguration = {numberOfWays, cacheSize};
   wire s_newState = ~s_flushActiveReg;
   wire [3:0] s_tagUpdateVector = (s_cacheStateReg == DO_FLUSH) ? 4'hF :
-                                 (s_cacheStateReg == UPDATE_TAGS) ? s_stage3ReplacementWayReg : 4'h0;
+                                 (s_cacheStateReg == UPDATE_TAGS && s_refillAbortedNext == 1'b0) ? s_stage3ReplacementWayReg : 4'h0;
   wire [8:0] s_tagIndex = (s_flushActiveReg == 1'b1) ? {1'b0, s_flushCounterReg} :
                           (s_tagUpdateVector == 4'h0) ? s_tagStateLookupIndex : s_tagStateCurrentIndex;
   wire [31:0] s_newCombinedTag = {6'd0 , s_newTag, s_newState};
@@ -220,16 +231,16 @@ module icache   ( input wire         clock,
   wire s_stage2Valid4Reg = s_state4 & ~s_flushActiveReg;
   wire s_stage3Hit1Next = (reset == 1'b1) ? 1'b0 :
                           (s_stall == 1'b0) ? s_hit1 :
-                          (s_cacheStateReg == RELEASE && s_cacheEnabledReg == 1'b1) ? s_stage3ReplacementWayReg[0] : s_stage3Hit1Reg;
+                          (s_releaseValid == 1'b1 && s_cacheEnabledReg == 1'b1) ? s_stage3ReplacementWayReg[0] : s_stage3Hit1Reg;
   wire s_stage3Hit2Next = (reset == 1'b1) ? 1'b0 :
                           (s_stall == 1'b0) ? s_hit2 :
-                          (s_cacheStateReg == RELEASE && s_cacheEnabledReg == 1'b1) ? s_stage3ReplacementWayReg[1] : s_stage3Hit2Reg;
+                          (s_releaseValid == 1'b1 && s_cacheEnabledReg == 1'b1) ? s_stage3ReplacementWayReg[1] : s_stage3Hit2Reg;
   wire s_stage3Hit3Next = (reset == 1'b1) ? 1'b0 :
                           (s_stall == 1'b0) ? s_hit3 :
-                          (s_cacheStateReg == RELEASE && s_cacheEnabledReg == 1'b1) ? s_stage3ReplacementWayReg[2] : s_stage3Hit3Reg;
+                          (s_releaseValid == 1'b1 && s_cacheEnabledReg == 1'b1) ? s_stage3ReplacementWayReg[2] : s_stage3Hit3Reg;
   wire s_stage3Hit4Next = (reset == 1'b1) ? 1'b0 :
                           (s_stall == 1'b0) ? s_hit4 :
-                          (s_cacheStateReg == RELEASE && s_cacheEnabledReg == 1'b1) ? s_stage3ReplacementWayReg[3] : s_stage3Hit4Reg;
+                          (s_releaseValid == 1'b1 && s_cacheEnabledReg == 1'b1) ? s_stage3ReplacementWayReg[3] : s_stage3Hit4Reg;
   
   assign s_hit = s_hit1 | s_hit2 | s_hit3 | s_hit4;
   
@@ -477,16 +488,21 @@ module icache   ( input wire         clock,
   reg [4:0] s_newPlru, s_stage3PlruReg;
   reg [1:0] s_stage3FifoReg, s_stage3Lru1Reg, s_stage3Lru2Reg, s_stage3Lru3Reg, s_stage3Lru4Reg;
   reg [3:0] s_stage3ReplacementWayNext;
+  reg       s_policyBypassReg;
+  reg [31:0] s_policyBypassDataReg;
   wire [31:0] s_combinedPolicy, s_dummyPolicy;
   wire [31:0] s_newCombinedPolicy = (s_flushActiveReg == 1'b1) ? {32{1'b0}} : { {17{1'b0}}, s_newPlru, s_newLru4, s_newLru3, s_newLru2, s_newLru1, s_newFifo};
-  wire [1:0] s_stage2FifoReg = s_combinedPolicy[1:0];
-  wire [1:0] s_stage2Lru1Reg = s_combinedPolicy[3:2];
-  wire [1:0] s_stage2Lru2Reg = s_combinedPolicy[5:4];
-  wire [1:0] s_stage2Lru3Reg = s_combinedPolicy[7:6];
-  wire [1:0] s_stage2Lru4Reg = s_combinedPolicy[9:8];
-  wire [4:0] s_stage2PlruReg = s_combinedPolicy[14:10];
-  wire s_weNewPolicy = (s_cacheStateReg == UPDATE_TAGS || s_cacheStateReg == DO_FLUSH ||
-                        (s_stall == 1'b0 && s_stage3ActivePcReg == 1'b1)) ? 1'b1 : 1'b0;
+  wire [31:0] s_effCombinedPolicy = (s_policyBypassReg == 1'b1) ? s_policyBypassDataReg : s_combinedPolicy;
+  wire [1:0] s_stage2FifoReg = s_effCombinedPolicy[1:0];
+  wire [1:0] s_stage2Lru1Reg = s_effCombinedPolicy[3:2];
+  wire [1:0] s_stage2Lru2Reg = s_effCombinedPolicy[5:4];
+  wire [1:0] s_stage2Lru3Reg = s_effCombinedPolicy[7:6];
+  wire [1:0] s_stage2Lru4Reg = s_effCombinedPolicy[9:8];
+  wire [4:0] s_stage2PlruReg = s_effCombinedPolicy[14:10];
+  wire s_updatePolicy = ((s_cacheStateReg == UPDATE_TAGS && s_refillAbortedNext == 1'b0) ||
+                         (s_stall == 1'b0 && s_stage3ActivePcReg == 1'b1 && s_cacheEnabledReg == 1'b1)) ? 1'b1 : 1'b0;
+  wire s_weNewPolicy = (s_updatePolicy == 1'b1 || s_cacheStateReg == DO_FLUSH) ? 1'b1 : 1'b0;
+  wire [8:0] s_policyWriteIndex = (s_flushActiveReg == 1'b1) ? {1'b0, s_flushCounterReg} : s_tagStateCurrentIndex;
   wire [1:0] s_stage3FifoNext = (reset == 1'b1) ? 2'b00 :
                                 (s_weNewPolicy == 1'b1 &&
                                  ( (s_tagStateCurrentIndex == s_tagStateForwardIndex && s_stall == 1'b0) ||
@@ -517,40 +533,59 @@ module icache   ( input wire         clock,
                                  ( (s_tagStateCurrentIndex == s_tagStateForwardIndex && s_stall == 1'b0) ||
                                   s_stall == 1'b1)) ? s_newPlru :
                                 (s_stall == 1'b0) ? s_stage2PlruReg : s_stage3PlruReg;
-  wire [1:0] s_lruSelect = {s_stage3Hit4Reg | s_stage3Hit3Reg, s_stage3Hit4Reg | s_stage3Hit2Reg};
+  wire [3:0] s_policyWay = (s_cacheStateReg == UPDATE_TAGS) ? s_stage3ReplacementWayReg :
+                           {s_stage3Hit4Reg, s_stage3Hit3Reg, s_stage3Hit2Reg, s_stage3Hit1Reg};
+  wire [1:0] s_lruSelect = {s_policyWay[3] | s_policyWay[2], s_policyWay[3] | s_policyWay[1]};
+  wire s_forwardPolicy = (s_weNewPolicy == 1'b1 && s_tagStateCurrentIndex == s_tagStateForwardIndex && s_stall == 1'b0) ? 1'b1 : 1'b0;
+  wire [1:0] s_effStage2Fifo = (s_forwardPolicy == 1'b1) ? s_newFifo : s_stage2FifoReg;
+  wire [1:0] s_effStage2Lru1 = (s_forwardPolicy == 1'b1) ? s_newLru1 : s_stage2Lru1Reg;
+  wire [1:0] s_effStage2Lru2 = (s_forwardPolicy == 1'b1) ? s_newLru2 : s_stage2Lru2Reg;
+  wire [1:0] s_effStage2Lru3 = (s_forwardPolicy == 1'b1) ? s_newLru3 : s_stage2Lru3Reg;
+  wire [1:0] s_effStage2Lru4 = (s_forwardPolicy == 1'b1) ? s_newLru4 : s_stage2Lru4Reg;
+  wire [4:0] s_effStage2Plru = (s_forwardPolicy == 1'b1) ? s_newPlru : s_stage2PlruReg;
     
   always @*
     if (s_internalStall == 1'b1) s_stage3ReplacementWayNext <= s_stage3ReplacementWayReg;
-    else case (replacementPolicy)
-      FIFO_REPLACEMENT : case (s_stage2FifoReg)
-                           2'b00   : s_stage3ReplacementWayNext <= 4'h1;
-                           2'b01   : s_stage3ReplacementWayNext <= 4'h2;
-                           2'b10   : s_stage3ReplacementWayNext <= 4'h4;
-                           default : s_stage3ReplacementWayNext <= 4'h8;
-                         endcase
-      PLRU_REPLACEMENT : if (s_stage2PlruReg[4] == 1'b1)
-                           begin
-                             s_stage3ReplacementWayNext[3:2] <= 2'b00;
-                             s_stage3ReplacementWayNext[1:0] <= (s_stage2PlruReg[1:0] == 2'b00 || s_stage2PlruReg[1:0] == 2'b11) ? 2'b01 : ~s_stage2PlruReg[1:0];
-                           end
-                         else
-                           begin
-                             s_stage3ReplacementWayNext[1:0] <= 2'b00;
-                             s_stage3ReplacementWayNext[3:2] <= (s_stage2PlruReg[3:2] == 2'b00 || s_stage2PlruReg[3:2] == 2'b11) ? 2'b01 : ~s_stage2PlruReg[3:2];
-                           end
-      default          : s_stage3ReplacementWayNext <= (s_stage2Lru1Reg == 2'b00) ? 4'h1 :
-                                                       (s_stage2Lru2Reg == 2'b00) ? 4'h2 :
-                                                       (s_stage2Lru3Reg == 2'b00) ? 4'h4 : 4'h8;
+    else case (numberOfWays)
+      FOUR_WAY_SET_ASSOCIATIVE :
+        case (replacementPolicy)
+          FIFO_REPLACEMENT : case (s_effStage2Fifo)
+                               2'b00   : s_stage3ReplacementWayNext <= 4'h1;
+                               2'b01   : s_stage3ReplacementWayNext <= 4'h2;
+                               2'b10   : s_stage3ReplacementWayNext <= 4'h4;
+                               default : s_stage3ReplacementWayNext <= 4'h8;
+                             endcase
+          PLRU_REPLACEMENT : if (s_effStage2Plru[4] == 1'b1)
+                               begin
+                                 s_stage3ReplacementWayNext[3:2] <= 2'b00;
+                                 s_stage3ReplacementWayNext[1:0] <= (s_effStage2Plru[1:0] == 2'b00 || s_effStage2Plru[1:0] == 2'b11) ? 2'b01 : ~s_effStage2Plru[1:0];
+                               end
+                             else
+                               begin
+                                 s_stage3ReplacementWayNext[1:0] <= 2'b00;
+                                 s_stage3ReplacementWayNext[3:2] <= (s_effStage2Plru[3:2] == 2'b00 || s_effStage2Plru[3:2] == 2'b11) ? 2'b01 : ~s_effStage2Plru[3:2];
+                               end
+          default          : s_stage3ReplacementWayNext <= ((s_effStage2Lru1 <= s_effStage2Lru2) && (s_effStage2Lru1 <= s_effStage2Lru3) && (s_effStage2Lru1 <= s_effStage2Lru4)) ? 4'h1 :
+                                                           ((s_effStage2Lru2 <= s_effStage2Lru1) && (s_effStage2Lru2 <= s_effStage2Lru3) && (s_effStage2Lru2 <= s_effStage2Lru4)) ? 4'h2 :
+                                                           ((s_effStage2Lru3 <= s_effStage2Lru1) && (s_effStage2Lru3 <= s_effStage2Lru2) && (s_effStage2Lru3 <= s_effStage2Lru4)) ? 4'h4 : 4'h8;
+        endcase
+      TWO_WAY_SET_ASSOCIATIVE :
+        case (replacementPolicy)
+          FIFO_REPLACEMENT : s_stage3ReplacementWayNext <= (s_effStage2Fifo[0] == 1'b0) ? 4'h1 : 4'h2;
+          PLRU_REPLACEMENT : s_stage3ReplacementWayNext <= {2'b00, (s_effStage2Plru[1:0] == 2'b00 || s_effStage2Plru[1:0] == 2'b11) ? 2'b01 : ~s_effStage2Plru[1:0]};
+          default          : s_stage3ReplacementWayNext <= (s_effStage2Lru1 <= s_effStage2Lru2) ? 4'h1 : 4'h2;
+        endcase
+      default : s_stage3ReplacementWayNext <= 4'h1;
     endcase
   
   always @*
-    if (s_cacheStateReg == UPDATE_TAGS)
+    if (s_updatePolicy == 1'b1)
       case (numberOfWays)
         FOUR_WAY_SET_ASSOCIATIVE : begin
-                                     s_newFifo      <= s_stage3FifoReg + 2'd1;
-                                     s_newPlru[4]   <= s_stage3Hit4Reg | s_stage3Hit3Reg;
-                                     s_newPlru[3:2] <= (s_stage3Hit4Reg == 1'b1 || s_stage3Hit3Reg == 1'b1) ? {s_stage3Hit4Reg,s_stage3Hit3Reg} : s_stage3PlruReg[3:2];
-                                     s_newPlru[1:0] <= (s_stage3Hit4Reg == 1'b1 || s_stage3Hit3Reg == 1'b1) ? s_stage3PlruReg[1:0] : {s_stage3Hit2Reg,s_stage3Hit1Reg};
+                                     s_newFifo      <= (s_cacheStateReg == UPDATE_TAGS) ? s_stage3FifoReg + 2'd1 : s_stage3FifoReg;
+                                     s_newPlru[4]   <= s_policyWay[3] | s_policyWay[2];
+                                     s_newPlru[3:2] <= (s_policyWay[3] == 1'b1 || s_policyWay[2] == 1'b1) ? s_policyWay[3:2] : s_stage3PlruReg[3:2];
+                                     s_newPlru[1:0] <= (s_policyWay[3] == 1'b1 || s_policyWay[2] == 1'b1) ? s_stage3PlruReg[1:0] : s_policyWay[1:0];
                                      case (s_lruSelect)
                                        2'b00    : begin
                                                     s_newLru1 <= 2'b11;
@@ -580,13 +615,13 @@ module icache   ( input wire         clock,
                                    end
         TWO_WAY_SET_ASSOCIATIVE  : begin
                                      s_newFifo[1]   <= 1'b0;
-                                     s_newFifo[0]   <= ~s_stage3FifoReg[0];
-                                     s_newLru1      <= {s_stage3Hit1Reg, s_stage3Hit1Reg};
-                                     s_newLru2      <= {~s_stage3Hit1Reg, ~s_stage3Hit1Reg};
+                                     s_newFifo[0]   <= (s_cacheStateReg == UPDATE_TAGS) ? ~s_stage3FifoReg[0] : s_stage3FifoReg[0];
+                                     s_newLru1      <= {s_policyWay[0], s_policyWay[0]};
+                                     s_newLru2      <= {~s_policyWay[0], ~s_policyWay[0]};
                                      s_newLru3      <= 2'b11;
                                      s_newLru4      <= 2'b11;
                                      s_newPlru[4:2] <= 3'b100;
-                                     s_newPlru[1:0] <= {s_stage3Hit2Reg,s_stage3Hit1Reg};
+                                     s_newPlru[1:0] <= s_policyWay[1:0];
                                    end
         default                  : begin
                                      s_newFifo <= 2'b00;
@@ -616,6 +651,8 @@ module icache   ( input wire         clock,
       s_stage3Lru4Reg           <= s_stage3Lru4Next;
       s_stage3PlruReg           <= s_stage3PlruNext;
       s_stage3ReplacementWayReg <= s_stage3ReplacementWayNext;
+      s_policyBypassReg         <= (reset == 1'b1) ? 1'b0 : (s_weNewPolicy == 1'b1 && s_policyWriteIndex == s_tagStateLookupIndex) ? 1'b1 : 1'b0;
+      s_policyBypassDataReg     <= s_newCombinedPolicy;
     end
   
   sram512X32Dp policyRam ( .clockA(clock),
@@ -625,7 +662,7 @@ module icache   ( input wire         clock,
                            .dataOutA(s_combinedPolicy),
                            .clockB(clock),
                            .writeEnableB(s_weNewPolicy),
-                           .addressB(s_tagIndex),
+                           .addressB(s_policyWriteIndex),
                            .dataInB(s_newCombinedPolicy),
                            .dataOutB(s_dummyPolicy));
 
@@ -679,14 +716,18 @@ module icache   ( input wire         clock,
    * here some control signals are defined
    *
    */
-  assign s_internalStall = s_flushActiveReg |
+  assign s_internalStall = s_flushActiveReg | s_inRefill |
                            (s_stage3ActivePcReg & ~s_stage3ValidReg & ~s_stage3Hit1Reg & ~s_stage3Hit2Reg & ~s_stage3Hit3Reg & ~s_stage3Hit4Reg);
   assign s_busError = (s_cacheStateReg == RELEASE &&
                        (s_busErrorReg == 1'b1 ||
                         (s_cacheEnabledReg == 1'b0 && s_myBurstCountReg != 4'h1) ||
                         (s_cacheEnabledReg == 1'b1 && s_myBurstCountReg != 4'h8))) ? 1'b1 : 1'b0;
   
-  always @(posedge clock) s_cacheEnabledReg <= (reset == 1'b1) ? 1'b0 : (s_cacheStateReg == IDLE) ? cacheEnabled : s_cacheEnabledReg;
+  always @(posedge clock)
+    begin
+      s_cacheEnabledReg  <= (reset == 1'b1) ? 1'b0 : (s_cacheStateReg == IDLE) ? cacheEnabled : s_cacheEnabledReg;
+      s_refillAbortedReg <= s_refillAbortedNext;
+    end
 
   /*
    *
@@ -703,6 +744,7 @@ module icache   ( input wire         clock,
       WAIT_READ_BURST  : s_cacheStateNext <= (endTransactionIn == 1'b1 || busErrorIn == 1'b1) ? NOP : WAIT_READ_BURST;
       NOP              : s_cacheStateNext <= (s_cacheEnabledReg == 1'b1) ? UPDATE_TAGS : RELEASE;
       UPDATE_TAGS      : s_cacheStateNext <= RELEASE;
+      RELEASE          : s_cacheStateNext <= (stall == 1'b1 && s_refillAbortedReg == 1'b0) ? RELEASE : IDLE;
       FLUSH_INIT       : s_cacheStateNext <= DO_FLUSH;
       DO_FLUSH         : s_cacheStateNext <= (s_flushCounterReg == 8'hFF) ? FLUSH_DONE : DO_FLUSH;
       default          : s_cacheStateNext <= IDLE;

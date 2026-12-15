@@ -88,7 +88,7 @@ module spmDma #(parameter [31:0] slaveBaseAddress = 0,
   reg [7:0]            s_burstSizeReg;
   
   wire       s_isMyTransaction = (s_transferActiveReg == 1'b1 && s_addressReg[31:4] == slaveBaseAddress[31:4]) ? 1'b1 : 1'b0;
-  wire       s_busyBlock       = s_isMyTransaction & s_dmaBusyReg & ~s_readNotWriteReg;
+  wire       s_busyBlock       = s_isMyTransaction & s_dmaBusyReg & ~s_readNotWriteReg & ~s_startDmaReg;
   wire       s_burstSizeError  = (s_isMyTransaction == 1'b1 && (s_burstSizeInReg != 8'd0 || s_byteEnablesReg != 4'hF)) ? 1'b1 : 1'b0;
   wire       s_slaveError      = s_busyBlock | s_burstSizeError;
   wire       s_memAlignError   = (s_sourceDestinationAddressReg[1:0] == 2'd0) ? 1'b0 : 1'b1;
@@ -128,7 +128,7 @@ module spmDma #(parameter [31:0] slaveBaseAddress = 0,
       s_burstSizeInReg              <= (beginTransactionIn == 1'b1) ? burstSizeIn : s_burstSizeInReg;
       s_addressReg                  <= (beginTransactionIn == 1'b1) ? addressDataIn : s_addressReg;
       s_dataInReg                   <= (dataValidIn == 1'b1) ? addressDataIn : s_dataInReg;
-      s_dmaBusyReg                  <= (reset == 1'b1 || s_dmaStateReg == GEN_IRQ) ? 1'b0 : (s_startDmaReg == 1'b1) ? endTransactionIn : s_dmaBusyReg;
+      s_dmaBusyReg                  <= (reset == 1'b1 || s_dmaStateReg == GEN_IRQ) ? 1'b0 : (s_startDma == 1'b1) ? 1'b1 : s_dmaBusyReg;
       s_sourceDestinationAddressReg <= (reset == 1'b1) ? 32'd0 : (s_weSourceDest == 1'b1) ? s_dataInReg : s_sourceDestinationAddressReg;
       s_spmAddressReg               <= (reset == 1'b1) ? {spmBaseAddress[31:maxBit], {maxBit{1'b0}}} : (s_weSpmAddr == 1'b1) ? s_dataInReg : s_spmAddressReg;
       s_transferToSpmReg            <= (s_startDma == 1'b1) ? s_dataInReg[9] : s_transferToSpmReg;
@@ -148,15 +148,18 @@ module spmDma #(parameter [31:0] slaveBaseAddress = 0,
    */
   reg [31:0]  s_currentAddressReg;
   reg [31:0]  s_currentSpmAddressReg;
-  reg [31:0]  s_busAddressReg, s_dmaDataOutReg;
+  reg [31:0]  s_busAddressReg, s_dmaDataOutReg, s_dmaDataInReg;
   reg [29:0]  s_remainingTransSizeReg;
   reg         s_beginTransactionOutReg, s_readNotWriteOutReg, s_dmaDataOutValidReg;
+  reg         s_dmaDataInValidReg, s_dmaEndSeenReg;
   reg [3:0]   s_byteEnablesOutReg;
   reg [7:0]   s_burstSizeOutReg;
   reg [8:0]   s_receivedWordsReg;
-  wire        s_spmWe = (s_dmaStateReg == WAIT_READ_DATA) ? s_dataInValidReg & ~spmBusy : 1'b0;
-  wire        s_doWrite = (s_dmaStateReg == DO_WRITE_DATA && s_receivedWordsReg[8] == 1'b0) ? ~busyIn : 1'd0;
-  wire [7:0]  s_currentTransSize = (s_remainingTransSizeReg > {21'd0, s_realBurstSize}) ? s_burstSizeReg : s_remainingTransSizeReg[7:0] - 8'd1;
+  wire        s_dmaBusyOut = (s_dmaStateReg == WAIT_READ_DATA) ? (s_dmaDataInValidReg & spmBusy) : 1'b0;
+  wire        s_dmaReadAccept = (s_dmaStateReg == WAIT_READ_DATA) ? (dataValidIn & ~s_dmaBusyOut) : 1'b0;
+  wire        s_spmWe = (s_dmaStateReg == WAIT_READ_DATA) ? (s_dmaDataInValidReg & ~spmBusy) : 1'b0;
+  wire        s_doWrite = (s_dmaStateReg == DO_WRITE_DATA && s_receivedWordsReg[8] == 1'b0) ? (~busyIn & ~spmBusy) : 1'b0;
+  wire [7:0]  s_currentTransSize = (s_remainingTransSizeReg > {20'd0, s_realBurstSize}) ? s_burstSizeReg : s_remainingTransSizeReg[7:0] - 8'd1;
   wire [29:0] s_remainingTransSizeNext = (s_startDma == 1'd1) ? s_transferSizeInWordsReg[29:0] :
                                          (s_dmaStateReg == INIT_TRANSACTION) ? s_remainingTransSizeReg - {22'd0,s_currentTransSize} - 30'd1 : s_remainingTransSizeReg;
   wire [31:0] s_currentAddressNext = (s_startDma == 1'd1) ? s_sourceDestinationAddressReg :
@@ -166,7 +169,7 @@ module spmDma #(parameter [31:0] slaveBaseAddress = 0,
   
   assign spmAddress = s_currentSpmAddressReg;
   assign spmWe      = s_spmWe;
-  assign spmWeData  = s_dataInReg;
+  assign spmWeData  = s_dmaDataInReg;
   
   always @*
     case (s_dmaStateReg)
@@ -175,8 +178,9 @@ module spmDma #(parameter [31:0] slaveBaseAddress = 0,
       REQUEST_TRANS    : s_dmaStateNext <= (transactionGranted == 1'b1) ? INIT_TRANSACTION : WAIT_TRANS_ACK;
       WAIT_TRANS_ACK   : s_dmaStateNext <= (transactionGranted == 1'b1) ? INIT_TRANSACTION : WAIT_TRANS_ACK;
       INIT_TRANSACTION : s_dmaStateNext <= (s_transferToSpmReg == 1'b1) ? WAIT_READ_DATA : DO_WRITE_DATA;
-      WAIT_READ_DATA   : s_dmaStateNext <= (busErrorIn == 1'b1) ? ERROR : (s_endTransactionReg == 1'b1 && s_receivedWordsReg[8] == 1'b1) ? DECIDE : 
-                         (s_endTransactionReg == 1'b1) ? ERROR : WAIT_READ_DATA;
+      WAIT_READ_DATA   : s_dmaStateNext <= (busErrorIn == 1'b1) ? ERROR :
+                                           ((s_dmaEndSeenReg == 1'b1 || endTransactionIn == 1'b1) && s_dmaDataInValidReg == 1'b0 && s_dmaReadAccept == 1'b0) ?
+                                             ((s_receivedWordsReg[8] == 1'b1) ? DECIDE : ERROR) : WAIT_READ_DATA;
       DO_WRITE_DATA    : s_dmaStateNext <= (busErrorIn == 1'b1) ? ERROR_STOP : (s_receivedWordsReg[8] == 1'b1 && busyIn == 1'b1) ? BUSY_WAIT :
                          (s_receivedWordsReg[8] == 1'b1) ? END_TRANSACTION : DO_WRITE_DATA;
       BUSY_WAIT        : s_dmaStateNext <= (busyIn == 1'b0) ? END_TRANSACTION : BUSY_WAIT;
@@ -197,10 +201,13 @@ module spmDma #(parameter [31:0] slaveBaseAddress = 0,
       s_readNotWriteOutReg     <= (s_dmaStateReg == INIT_TRANSACTION) ? s_transferToSpmReg : 1'b0;
       s_byteEnablesOutReg      <= (s_dmaStateReg == INIT_TRANSACTION) ? 4'hF : 4'd0;
       s_burstSizeOutReg        <= (s_dmaStateReg == INIT_TRANSACTION) ? s_currentTransSize : 8'd0;
-      s_receivedWordsReg       <= (s_dmaStateReg == INIT_TRANSACTION) ? {1'b0,s_currentTransSize} : (s_spmWe == 1'b1 || s_doWrite == 1'b1) ? s_receivedWordsReg - 8'd1 : s_receivedWordsReg;
+      s_receivedWordsReg       <= (s_dmaStateReg == INIT_TRANSACTION) ? {1'b0,s_currentTransSize} : (s_spmWe == 1'b1 || s_doWrite == 1'b1) ? s_receivedWordsReg - 9'd1 : s_receivedWordsReg;
       s_dmaTransferErrorReg    <= (reset == 1'b1 || s_dmaStateReg == DECIDE) ? 1'b0 : (s_dmaStateReg == ERROR || s_dmaStateReg == ERROR_STOP) ? 1'b1 : s_dmaTransferErrorReg;
-      s_dmaDataOutValidReg     <= ((s_dmaStateReg != DO_WRITE_DATA || s_receivedWordsReg[8] == 1'b1) && busyIn == 1'b0) ? 1'b0 : s_doWrite | s_dmaDataOutValidReg;
-      s_dmaDataOutReg          <= ((s_dmaStateReg != DO_WRITE_DATA || s_receivedWordsReg[8] == 1'b1) && busyIn == 1'b0) ? 32'd0 : (s_doWrite == 1'b1) ? spmReData : s_dmaDataOutReg;
+      s_dmaDataOutValidReg     <= (reset == 1'b1) ? 1'b0 : (busyIn == 1'b1) ? s_dmaDataOutValidReg : s_doWrite;
+      s_dmaDataOutReg          <= (reset == 1'b1) ? 32'd0 : (busyIn == 1'b1) ? s_dmaDataOutReg : (s_doWrite == 1'b1) ? spmReData : 32'd0;
+      s_dmaDataInValidReg      <= (reset == 1'b1 || s_dmaStateReg != WAIT_READ_DATA) ? 1'b0 : (s_dmaReadAccept == 1'b1) ? 1'b1 : (s_spmWe == 1'b1) ? 1'b0 : s_dmaDataInValidReg;
+      s_dmaDataInReg           <= (s_dmaReadAccept == 1'b1) ? addressDataIn : s_dmaDataInReg;
+      s_dmaEndSeenReg          <= (reset == 1'b1 || s_dmaStateReg != WAIT_READ_DATA) ? 1'b0 : (endTransactionIn == 1'b1) ? 1'b1 : s_dmaEndSeenReg;
     end
   
   /*
@@ -218,6 +225,6 @@ module spmDma #(parameter [31:0] slaveBaseAddress = 0,
   assign readNotWriteOut     = s_readNotWriteOutReg;
   assign byteEnablesOut      = s_byteEnablesOutReg;
   assign burstSizeOut        = s_burstSizeOutReg;
-  assign busyOut             = (s_dmaStateReg == WAIT_READ_DATA) ? dataValidIn & spmBusy : 1'b0;
+  assign busyOut             = s_dmaBusyOut;
 
 endmodule
